@@ -178,6 +178,47 @@ public sealed class AuthenticationServiceTests
     }
 
     /// <summary>
+    /// Checks that a successful rotation is revoked if the identity is missing or its security stamp changed.
+    /// </summary>
+    /// <param name="missingIdentity">Whether the active identity lookup returns no identity.</param>
+    /// <returns>A task that completes after checking revocation and generic failure.</returns>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Refresh_IdentityMissingOrStampChanged_RevokesReplacementWithoutIssuingToken(bool missingIdentity)
+    {
+        var originalIdentity = Identity();
+        var store = new RecordingStore
+        {
+            RotationResult = new RefreshRotationResult(
+                RefreshRotationStatus.Succeeded,
+                originalIdentity.Id,
+                originalIdentity.Kind,
+                originalIdentity.SecurityStamp),
+        };
+        LegacyIdentity? currentIdentity = missingIdentity
+            ? null
+            : originalIdentity with { SecurityStamp = "changed-stamp" };
+        var issuer = new RecordingTokenIssuer();
+        var service = new AuthenticationService(
+            new StubValidator(null),
+            new StubIdentityReader(currentIdentity),
+            issuer,
+            store,
+            new FakeTimeProvider(Now));
+
+        var result = await service.RefreshAsync(new RefreshRequest(new string('r', 64)), default);
+
+        Assert.False(result.Succeeded);
+        Assert.Null(result.Tokens);
+        Assert.Null(result.RequiredAction);
+        var replacement = Assert.IsType<RefreshSession>(store.Replacement);
+        Assert.Equal(replacement.TokenHash, store.RevokedHash);
+        Assert.Equal(Now, store.RevokedAt);
+        Assert.Equal(0, issuer.CallCount);
+    }
+
+    /// <summary>
     /// Checks that revocation passes a hash rather than the raw refresh token to the session store.
     /// </summary>
     /// <returns>A task that completes when the asynchronous assertions finish.</returns>
@@ -225,6 +266,17 @@ public sealed class AuthenticationServiceTests
             UserName = userName;
             this.Password = password;
             return Task.FromResult(result);
+        }
+    }
+
+    private sealed class RecordingTokenIssuer : IAccessTokenIssuer
+    {
+        public int CallCount { get; private set; }
+
+        public IssuedAccessToken Issue(LegacyIdentity identity, DateTimeOffset now, Guid? employeeSessionId)
+        {
+            CallCount++;
+            return new IssuedAccessToken("signed.jwt", 900);
         }
     }
 
