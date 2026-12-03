@@ -13,7 +13,7 @@ public sealed class RuntimeDependencyGraphContractTests
             ["Asp.Versioning.Mvc.ApiExplorer"] = "10.2.1",
             ["MassTransit.Abstractions"] = "9.2.3",
             ["MassTransit.RabbitMQ"] = "9.2.3",
-            ["Microsoft.AspNetCore.Authentication.JwtBearer"] = "10.0.12",
+            ["Microsoft.AspNetCore.Authentication.JwtBearer"] = "10.0.15",
             ["Microsoft.AspNetCore.OpenApi"] = "10.0.12",
             ["Microsoft.EntityFrameworkCore.Design"] = "10.0.12",
             ["Microsoft.Extensions.Caching.StackExchangeRedis"] = "10.0.12",
@@ -28,7 +28,7 @@ public sealed class RuntimeDependencyGraphContractTests
             ["OpenTelemetry.Instrumentation.Http"] = "1.19.0",
             ["OpenTelemetry.Instrumentation.Runtime"] = "1.19.0",
             ["Scalar.AspNetCore"] = "2.17.13",
-            ["System.IdentityModel.Tokens.Jwt"] = "8.23.0",
+            ["System.IdentityModel.Tokens.Jwt"] = "8.25.0",
         };
 
     /// <summary>
