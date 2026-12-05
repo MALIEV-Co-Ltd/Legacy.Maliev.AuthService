@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.ExceptionServices;
+using DotNet.Testcontainers;
 using Legacy.Maliev.AuthService.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -24,17 +25,8 @@ public sealed class PostgresCollection : ICollectionFixture<PostgresFixture>
 /// </summary>
 public sealed class PostgresFixture : IAsyncLifetime
 {
-    private readonly PostgreSqlContainer postgres = new PostgreSqlBuilder("postgres:18-alpine")
-        .WithLabel("MALIEV_TEST_RUN_ID",
-            Environment.GetEnvironmentVariable("MALIEV_TEST_RUN_ID") is { Length: > 0 } runId
-                ? runId : Guid.NewGuid().ToString("N"))
-        .WithCreateParameterModifier(parameters =>
-        {
-            parameters.HostConfig ??= new();
-            parameters.HostConfig.Memory = 512L * 1024 * 1024;
-            parameters.HostConfig.NanoCPUs = 2_000_000_000L;
-        })
-        .Build();
+    private readonly PostgreSqlContainer postgres;
+    private readonly PostgresDeleteBoundaryObserver deleteBoundary;
 
     private readonly Lazy<Task> cleanup;
     private int cleanupFailurePhase;
@@ -44,8 +36,29 @@ public sealed class PostgresFixture : IAsyncLifetime
     /// </summary>
     public PostgresFixture()
     {
-        cleanup = CreateContainerCleanup(postgres.StopAsync, postgres.DisposeAsync,
+        deleteBoundary = new PostgresDeleteBoundaryObserver(ConsoleLogger.Instance);
+        postgres = new PostgreSqlBuilder("postgres:18-alpine")
+            .WithLogger(deleteBoundary)
+            .WithLabel("MALIEV_TEST_RUN_ID",
+                Environment.GetEnvironmentVariable("MALIEV_TEST_RUN_ID") is { Length: > 0 } runId
+                    ? runId : Guid.NewGuid().ToString("N"))
+            .WithCreateParameterModifier(parameters =>
+            {
+                parameters.HostConfig ??= new();
+                parameters.HostConfig.Memory = 512L * 1024 * 1024;
+                parameters.HostConfig.NanoCPUs = 2_000_000_000L;
+            })
+            .Build();
+        cleanup = CreateContainerCleanup(postgres.StopAsync, DisposeContainerAsync,
             observeFailure: phase => Volatile.Write(ref cleanupFailurePhase, (int)phase));
+    }
+
+    private async ValueTask DisposeContainerAsync()
+    {
+        try { deleteBoundary.Begin(postgres.Id); }
+        catch { /* The exact ID may not exist after a failed startup. */ }
+        try { await postgres.DisposeAsync(); }
+        finally { deleteBoundary.End(); }
     }
 
     internal static Lazy<Task> CreateContainerCleanup(Func<CancellationToken, Task> stop,
@@ -110,7 +123,7 @@ public sealed class PostgresFixture : IAsyncLifetime
             CleanupFailureObserver.Observe(exception, elapsed,
                 () => (int)postgres.State, Console.Error.WriteLine,
                 report => CleanupFailureObserver.WriteReceipt(report, containerId, Environment.GetEnvironmentVariable),
-                (CleanupFailurePhase)Volatile.Read(ref cleanupFailurePhase)));
+                (CleanupFailurePhase)Volatile.Read(ref cleanupFailurePhase), deleteBoundary.Seen));
 
     internal static async Task AwaitContainerCleanupAsync(Lazy<Task> cleanup, Func<string> containerId,
         Action<Exception, TimeSpan, string> observe)

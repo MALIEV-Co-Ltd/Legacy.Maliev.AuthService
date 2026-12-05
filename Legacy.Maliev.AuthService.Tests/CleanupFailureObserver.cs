@@ -16,7 +16,7 @@ internal enum CleanupFailurePhase
 internal static class CleanupFailureObserver
 {
     internal static string Format(Exception exception, TimeSpan elapsed, int ownedState,
-        CleanupFailurePhase phase = CleanupFailurePhase.Unknown)
+        CleanupFailurePhase phase = CleanupFailurePhase.Unknown, bool deleteBoundarySeen = false)
     {
         var report = new StringBuilder("postgres_cleanup_failure elapsed_ms=");
         report.Append(Math.Clamp(elapsed.TotalMilliseconds, 0, int.MaxValue).ToString("0", CultureInfo.InvariantCulture));
@@ -28,6 +28,7 @@ internal static class CleanupFailureObserver
             CleanupFailurePhase.StopAndRemove => "stop_and_remove",
             _ => "unknown",
         });
+        report.Append(" delete_boundary=").Append(deleteBoundarySeen ? "seen" : "unwitnessed");
         var current = exception;
         for (var depth = 0; current is not null && depth < 8; depth++, current = current.InnerException)
         {
@@ -49,10 +50,10 @@ internal static class CleanupFailureObserver
 
     internal static void Observe(Exception exception, TimeSpan elapsed, Func<int> ownedState,
         Action<string> write, Action<string>? persist = null,
-        CleanupFailurePhase phase = CleanupFailurePhase.Unknown)
+        CleanupFailurePhase phase = CleanupFailurePhase.Unknown, bool deleteBoundarySeen = false)
     {
         string report;
-        try { report = Format(exception, elapsed, ownedState(), phase); }
+        try { report = Format(exception, elapsed, ownedState(), phase, deleteBoundarySeen); }
         catch { return; }
         try { write(report); }
         catch { /* Each diagnostic sink is independent of the original failure. */ }
