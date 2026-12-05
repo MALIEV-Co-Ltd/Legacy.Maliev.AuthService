@@ -111,11 +111,20 @@ jobs:
             python3 -m unittest discover -s scripts -p test_observe_postgres_cleanup.py
             python3 scripts/observe_postgres_cleanup.py --role before --directory artifacts/ordinary-postgres-cleanup
           fi
+      - name: Install isolated SDK for frozen genuine IAM
+        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/auth-genuine-iam-sdk
+        with:
+          dotnet-version: 10.0.x
       - name: Validate .NET solution
         # The Customer API reference is test-only; no production project acquires it.
         uses: MALIEV-Co-Ltd/Legacy.Maliev.Workflows/actions/dotnet-validate@e3a6093324a24968876782153286f52db8b29fd8
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/auth-native-sdk
         with:
           solution: Legacy.Maliev.AuthService.slnx
+          dotnet-version: 11.0.100
           use-local-maliev-dependencies: 'true'
       - name: Capture bounded PostgreSQL lifecycle readback
         if: always()
@@ -152,6 +161,11 @@ jobs:
           GENUINE_IAM_RESOURCE_LEDGER: ${{ github.workspace }}/artifacts/genuine-iam-resource-ledger
           GENUINE_IAM_OVERLAY_EVIDENCE: ${{ github.workspace }}/artifacts/genuine-iam-overlay-evidence.json
         run: |
+          export DOTNET_ROOT="$RUNNER_TEMP/auth-genuine-iam-sdk"
+          export DOTNET_HOST_PATH="$DOTNET_ROOT/dotnet"
+          export PATH="$DOTNET_ROOT:$PATH"
+          test "$(command -v dotnet)" = "$DOTNET_HOST_PATH"
+          [[ "$(dotnet --version)" =~ ^10\.0\.[0-9]+$ ]]
           # Original IAM and accepted Legacy Defaults require different MassTransit majors.
           overlay="$GITHUB_WORKSPACE/eng/iam-http-package-overlay.targets"
           iam_project="$GITHUB_WORKSPACE/.genuine-iam-source/Maliev.IAMService/Maliev.IAMService.Application/Maliev.IAMService.Application.csproj"
