@@ -1,0 +1,285 @@
+name: Compare Auth 207 metrics with exact main
+on:
+  push:
+    branches: [codex/no-publish-auth207-metrics-parity-20261208]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auth207-exact-no-publish-metrics-parity-20261208
+  cancel-in-progress: false
+
+jobs:
+  isolated-startup:
+    if: github.repository == 'MALIEV-Co-Ltd/Legacy.Maliev.AuthService' && github.event_name == 'push' && github.ref == 'refs/heads/codex/no-publish-auth207-metrics-parity-20261208' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Admit exact tested Auth parent and only the workflow addition
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_commit=43672e7b014e0d5ba305f4f320d3357ca7001206
+          source_tree=e30dc07ada5df0ead2d8f3d6cf3bb1bea1a917cd
+          workflow=.github/workflows/auth207-metrics-parity-20261208.yml
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-list --parents -1 HEAD)" = "$GITHUB_SHA $source_commit"
+          test "$(git rev-parse "$source_commit^{tree}")" = "$source_tree"
+          test "$(git diff --name-status "$source_commit" HEAD)" = "$(printf 'A\t%s' "$workflow")"
+          test -z "$(git status --porcelain)"
+          test "$(git rev-parse 45594029a57da6d9af03e8ae2eac0a4a9fe4ceb3^{tree})" = d4edef554842ad8701e2f6cf1f13ea39670d54bf
+          printf 'Accepted exact source %s tree %s\n' "$source_commit" "$source_tree"
+      - name: Build exact candidate and baseline without publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pair in candidate:43672e7b014e0d5ba305f4f320d3357ca7001206 baseline:45594029a57da6d9af03e8ae2eac0a4a9fe4ceb3; do
+            role="${pair%%:*}"; sha="${pair#*:}"
+            ctx="$(mktemp -d "$RUNNER_TEMP/auth207-context-$role.XXXXXXXX")"
+            git archive "$sha" | tar -xf - -C "$ctx"
+            docker build --pull --iidfile "$RUNNER_TEMP/auth207-$role.iid" \
+              --tag "auth207-$role-local:$GITHUB_RUN_ID" \
+              --file "$ctx/Legacy.Maliev.AuthService.Api/Dockerfile" "$ctx"
+            image="$(cat "$RUNNER_TEMP/auth207-$role.iid")"
+            test "$(docker image inspect --format '{{.Id}}' "auth207-$role-local:$GITHUB_RUN_ID")" = "$image"
+            printf 'Built %s %s %s\n' "$role" "$sha" "$image"
+          done
+      - name: Verify exact startup with default telemetry, no runtime secrets or egress
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A single fresh mock RSA key and loopback-only connection strings shared across all variants.
+          Jwt__PrivateKeyPem="$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null)"
+          export Jwt__PrivateKeyPem
+          printf '%s\n' "$Jwt__PrivateKeyPem" | openssl pkey -check -noout >/dev/null 2>&1
+          expected="$(printf '%s\n' "$Jwt__PrivateKeyPem" | sha256sum)"
+          expected="${expected%% *}"
+          docker run --rm --name "auth207-pem-check-${GITHUB_RUN_ID}" --network none \
+            --cap-drop ALL --security-opt no-new-privileges --entrypoint /bin/sh \
+            -e Jwt__PrivateKeyPem "auth207-candidate-local:$GITHUB_RUN_ID" \
+            -c 'actual=$(printenv Jwt__PrivateKeyPem | sha256sum); test "${actual%% *}" = "$1"' fixture "$expected"
+          unset expected
+          printf 'Throwaway RSA structure and exact container byte transfer verified without logging values.\n'
+          printf -v ConnectionStrings__CustomerIdentity '%s=%s;%s=%s;%s=%s;%s=%s' Host 127.0.0.1 Port 1 Database "smoke_$GITHUB_RUN_ID" Username "fixture_$GITHUB_RUN_ID"
+          export ConnectionStrings__CustomerIdentity
+          export ConnectionStrings__EmployeeIdentity="$ConnectionStrings__CustomerIdentity"
+          export ConnectionStrings__RefreshSessions="$ConnectionStrings__CustomerIdentity"
+          cat > "$RUNNER_TEMP/auth207-public-safe-diagnostic.py" <<'PY'
+          import json, re, sys
+          for raw in sys.stdin:
+              try:
+                  row = json.loads(raw)
+              except ValueError:
+                  continue
+              if not isinstance(row, dict) or row.get("eventId") not in (5102, "5102") or row.get("EventName") != "StartupFailure":
+                  continue
+              bits = []
+              for key in ("exceptionType", "innerExceptionType"):
+                  val = row.get(key)
+                  if isinstance(val, str) and re.fullmatch(r"[A-Za-z0-9_.+]{1,180}", val):
+                      bits.append(f"{key}={val}")
+              source = row.get("sourceLocation")
+              groups = (
+                  ("rsa-pem", ("System.Security.Cryptography.", "Internal.Cryptography.")),
+                  ("kestrel-listener", ("Microsoft.AspNetCore.Server.Kestrel.",)),
+                  ("configuration-binding", ("Microsoft.Extensions.Configuration.", "Microsoft.Extensions.Options.")),
+                  ("metrics", ("OpenTelemetry.", "System.Diagnostics.Metrics.", "System.Diagnostics.Tracing.")),
+                  ("postgres-config", ("Npgsql.",)),
+                  ("auth-composition", ("Legacy.Maliev.AuthService.", "Maliev.Aspire.ServiceDefaults.")),
+                  ("system-uri", ("System.Uri.", "System.UriBuilder.")),
+                  ("container-filesystem", ("System.IO.",)),
+              )
+              if not isinstance(source, str):
+                  source = ""
+              bucket = "unclassified"
+              if re.fullmatch(r"[A-Za-z0-9_.+`<>|$]{1,354}", source):
+                  for label, prefixes in groups:
+                      if source.startswith(prefixes):
+                          bucket = label
+                          break
+              print("StartupFailure safe types:", ", ".join(bits) if bits else "none")
+              print("StartupFailure source-family:", bucket)
+              break
+          else:
+              print("StartupFailure JSON not found")
+          PY
+
+          observe() {
+            local role="$1" fixture="$2" image container state body uid try
+            image="$(cat "$RUNNER_TEMP/auth207-$role.iid")"
+            container="auth207-$role-$fixture-${GITHUB_RUN_ID}"
+            docker run --detach --name "$container" --network none \
+              --cap-drop ALL --security-opt no-new-privileges \
+              -e ASPNETCORE_ENVIRONMENT=Production -e DOTNET_ENVIRONMENT=Production \
+              -e EmployeeRecovery__Enabled=false -e CORS__AllowedOrigins__0=http://localhost:3000 \
+              -e Jwt__Issuer=https://auth.invalid -e Jwt__Audience=auth207-smoke \
+              -e Jwt__KeyId=auth207-smoke -e Jwt__PrivateKeyPem \
+              -e ConnectionStrings__CustomerIdentity -e ConnectionStrings__EmployeeIdentity \
+              -e ConnectionStrings__RefreshSessions "$image" >/dev/null
+            test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$container")" = none
+            test "$(docker inspect --format '{{len .HostConfig.PortBindings}} {{len .Mounts}}' "$container")" = '0 0'
+            state=listener-not-observed
+            for try in $(seq 1 30); do
+              if test "$(docker inspect --format '{{.State.Running}}' "$container")" != true; then
+                state="exit-$(docker inspect --format '{{.State.ExitCode}}' "$container")"
+                break
+              fi
+              if body="$(docker exec "$container" busybox wget -q -O - http://127.0.0.1:8080/auth/liveness 2>/dev/null)" && test "$body" = Healthy; then
+                uid="$(docker exec "$container" id -u)"
+                [[ "$uid" =~ ^[1-9][0-9]*$ ]]
+                state="Healthy-non-root-$uid"
+                printf 'PASS liveness: /auth/liveness returned HTTP success and Healthy; UID=%s; network none, no host ports or mounts.\n' "$uid"
+                break
+              fi
+              sleep 2
+            done
+            printf 'OBSERVATION role=%s fixture=%s status=%s\n' "$role" "$fixture" "$state"
+            if [[ "$state" != Healthy-* ]]; then
+              docker logs "$container" 2>&1 | python3 "$RUNNER_TEMP/auth207-public-safe-diagnostic.py"
+            fi
+            printf '%s\n' "$state" > "$RUNNER_TEMP/auth207-$role-$fixture.result"
+          }
+          observe baseline normal
+          observe candidate normal
+          unset Jwt__PrivateKeyPem ConnectionStrings__CustomerIdentity ConnectionStrings__EmployeeIdentity ConnectionStrings__RefreshSessions
+          grep -Eq '^Healthy-non-root-[0-9]+$' "$RUNNER_TEMP/auth207-baseline-normal.result"
+          grep -Eq '^Healthy-non-root-[0-9]+$' "$RUNNER_TEMP/auth207-candidate-normal.result"
+      - name: Compare identical metrics transport and allowlisted sample families
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d "$RUNNER_TEMP/auth207-metrics-parity.XXXXXXXX")"
+          trap 'rm -f "$work"/baseline.[1-6] "$work"/candidate.[1-6] "$work"/headers "$work"/parse.py; rmdir "$work"' EXIT
+          headers="$work/headers"
+          http_status() {
+            awk '{sub(/^wget: server returned error: /, "")} /^[[:space:]]*HTTP\/[0-9.]+[[:space:]]+[0-9][0-9][0-9]([[:space:]]|$)/ {status=$2} END{print status}' "$headers"
+          }
+          cat > "$work/parse.py" <<'PY'
+          import json, math, re, sys
+          from pathlib import Path
+          aliases = {
+              "duration_canonical": ("http_server_request_duration_seconds_count",),
+              "duration_other": ("http_server_request_duration_count", "http_server_request_duration_milliseconds_count", "http_server_duration_seconds_count", "http_server_duration_milliseconds_count", "http_server_duration_count"),
+              "gc": ("process_runtime_dotnet_gc_collections_count_total", "process_runtime_dotnet_gc_collections_count", "process_runtime_dotnet_gc_allocations_size_bytes_total", "process_runtime_dotnet_gc_heap_size_bytes", "dotnet_gc_collections_total", "dotnet_gc_heap_total_allocated_bytes_total", "dotnet_gc_heap_total_allocated_bytes", "dotnet_gc_last_collection_heap_size_bytes", "dotnet_gc_pause_time_seconds_total"),
+              "assembly": ("process_runtime_dotnet_assemblies_count", "dotnet_assembly_count"),
+              "threads": ("process_runtime_dotnet_thread_pool_threads_count", "process_runtime_dotnet_thread_pool_queue_length", "dotnet_thread_pool_thread_count", "dotnet_thread_pool_queue_length", "dotnet_thread_pool_work_item_count_total"),
+              "cpu": ("process_runtime_dotnet_cpu_usage", "process_cpu_time_seconds_total", "dotnet_process_cpu_time_seconds_total", "dotnet_process_cpu_count"),
+              "jit": ("process_runtime_dotnet_jit_compilation_time_seconds_total", "process_runtime_dotnet_jit_methods_compiled_count_total", "dotnet_jit_compilation_time_seconds_total", "dotnet_jit_compiled_methods_total"),
+              "memory": ("process_runtime_dotnet_gc_committed_memory_size_bytes", "process_memory_usage_bytes", "dotnet_process_memory_working_set_bytes"),
+              "monitor": ("process_runtime_dotnet_monitor_lock_contention_count_total", "dotnet_monitor_lock_contentions_total"),
+              "exceptions": ("process_runtime_dotnet_exceptions_count_total", "dotnet_exceptions_total"),
+          }
+          family = {metric: key for key, metrics in aliases.items() for metric in metrics}
+          parser = re.compile(r'^([A-Za-z_:][A-Za-z0-9_:]*)(?:\{[^\n]*\})?[ \t]+([^\s]+)(?:[ \t].*)?$')
+          metrics = [key for key in aliases if not key.startswith("duration_")]
+
+          def reduce(paths):
+              out = dict(bytes=0, help=0, type=0, rows=0, duration_positive=0)
+              seen = dict.fromkeys(aliases, 0)
+              for p in paths:
+                  if not p.is_file():
+                      continue
+                  b = p.read_bytes()
+                  if len(b) > 2_000_000:
+                      raise ValueError("bounded metrics body exceeded")
+                  lines = b.decode("utf-8", errors="strict").splitlines()
+                  counters = dict.fromkeys(aliases, 0)
+                  sample_rows = 0
+                  positive = 0
+                  for line in lines:
+                      m = parser.fullmatch(line)
+                      if m is None:
+                          continue
+                      try:
+                          number = float(m[2])
+                      except ValueError:
+                          continue
+                      if not math.isfinite(number):
+                          continue
+                      sample_rows += 1
+                      key = family.get(m[1])
+                      if key:
+                          counters[key] += 1
+                          if key.startswith("duration_"):
+                              positive += int(number > 0)
+                  out["bytes"] = max(out["bytes"], len(b))
+                  out["help"] = max(out["help"], sum(line.startswith("# HELP ") for line in lines))
+                  out["type"] = max(out["type"], sum(line.startswith("# TYPE ") for line in lines))
+                  out["rows"] = max(out["rows"], sample_rows)
+                  out["duration_positive"] = max(out["duration_positive"], positive)
+                  seen = {key: max(seen[key], counters[key]) for key in aliases}
+              out["families"] = seen
+              return out
+
+          def verify(work):
+              base, candidate = (reduce(work.glob(f"{role}.[1-6]")) for role in ("baseline", "candidate"))
+              print("BASELINE only allowlisted cardinalities:", json.dumps(base, sort_keys=True))
+              print("CANDIDATE only allowlisted cardinalities:", json.dumps(candidate, sort_keys=True))
+              missing = [key for key in metrics if base["families"][key] > 0 and candidate["families"][key] == 0]
+              if base["duration_positive"] and not candidate["duration_positive"]:
+                  missing.append("positive-http-duration")
+              shared = any(base["families"][key] and candidate["families"][key] for key in metrics) or (base["duration_positive"] and candidate["duration_positive"])
+              if missing:
+                  print("Candidate missing baseline metric families:", ",".join(missing))
+                  return 1
+              if not shared or min(base["help"], base["type"], candidate["help"], candidate["type"]) < 1:
+                  print("Metrics content parity inconclusive: no useful comparable finite sample families or exposition metadata.")
+                  return 1
+              print("PASS metrics parity: both expose known comparable samples and no observed baseline family is lost.")
+              return 0
+
+          if __name__ == "__main__":
+              try:
+                  sys.exit(verify(Path(sys.argv[1])))
+              except (ValueError, OSError):
+                  print("Bounded metrics parser could not validate data.")
+                  sys.exit(1)
+          PY
+          export LC_ALL=C
+          for role in baseline candidate; do
+            container="auth207-$role-normal-${GITHUB_RUN_ID}"
+            for try in $(seq 1 3); do
+              timeout 5s docker exec "$container" busybox wget -S -O /dev/null \
+                http://127.0.0.1:8080/auth/_isolated-startup-probe-no-route > /dev/null 2>"$headers" || true
+              test "$(http_status)" = 404
+            done
+            had_200=0
+            for try in $(seq 1 6); do
+              if timeout 5s docker exec "$container" busybox wget -S -O - \
+                --header='Accept: text/plain; version=0.0.4' http://127.0.0.1:8080/auth/metrics \
+                >"$work/$role.$try" 2>"$headers" && test "$(http_status)" = 200; then
+                had_200=1
+              else
+                rm -f "$work/$role.$try"
+              fi
+              sleep 1
+            done
+            test "$had_200" = 1
+            printf 'PASS %s metrics transport HTTP 200 with identical text/plain Accept.\n' "$role"
+          done
+          python3 "$work/parse.py" "$work"
+      - name: Remove only test containers and image tags from this run
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          pem="auth207-pem-check-${GITHUB_RUN_ID}"
+          if docker container inspect "$pem" >/dev/null 2>&1; then docker rm -f "$pem" >/dev/null; fi
+          ! docker container inspect "$pem" >/dev/null 2>&1
+          for role in candidate baseline; do
+            for fixture in normal; do
+              container="auth207-$role-$fixture-${GITHUB_RUN_ID}"
+              if docker container inspect "$container" >/dev/null 2>&1; then docker rm -f "$container" >/dev/null; fi
+              ! docker container inspect "$container" >/dev/null 2>&1
+            done
+            tag="auth207-$role-local:$GITHUB_RUN_ID"
+            if docker image inspect "$tag" >/dev/null 2>&1; then docker image rm "$tag" >/dev/null; fi
+            ! docker image inspect "$tag" >/dev/null 2>&1
+          done
+          printf 'Runner-local test containers and image tags are absent.\n'
