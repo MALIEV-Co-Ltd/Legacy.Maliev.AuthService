@@ -1,0 +1,100 @@
+name: Verify Auth 207 isolated startup
+on:
+  push:
+    branches: [codex/no-publish-auth207-startup-20261208]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auth207-exact-no-publish-startup-20261208
+  cancel-in-progress: false
+
+jobs:
+  isolated-startup:
+    if: github.repository == 'MALIEV-Co-Ltd/Legacy.Maliev.AuthService' && github.event_name == 'push' && github.ref == 'refs/heads/codex/no-publish-auth207-startup-20261208' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit exact tested Auth parent and only the workflow addition
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_commit=43672e7b014e0d5ba305f4f320d3357ca7001206
+          source_tree=e30dc07ada5df0ead2d8f3d6cf3bb1bea1a917cd
+          workflow=.github/workflows/auth207-isolated-startup-20261208.yml
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-list --parents -1 HEAD)" = "$GITHUB_SHA $source_commit"
+          test "$(git rev-parse "$source_commit^{tree}")" = "$source_tree"
+          test "$(git diff --name-status "$source_commit" HEAD)" = "$(printf 'A\t%s' "$workflow")"
+          test -z "$(git status --porcelain)"
+          printf 'Accepted exact source %s tree %s\n' "$source_commit" "$source_tree"
+      - name: Build exact unmodified Dockerfile in runner-local context
+        shell: bash
+        run: |
+          set -euo pipefail
+          ctx="$(mktemp -d "$RUNNER_TEMP/auth207-context.XXXXXXXX")"
+          git archive 43672e7b014e0d5ba305f4f320d3357ca7001206 | tar -xf - -C "$ctx"
+          docker build --pull --iidfile "$RUNNER_TEMP/auth207-image.iid" \
+            --tag "auth207-startup-local:$GITHUB_RUN_ID" \
+            --file "$ctx/Legacy.Maliev.AuthService.Api/Dockerfile" "$ctx"
+          image="$(cat "$RUNNER_TEMP/auth207-image.iid")"
+          test "$(docker image inspect --format '{{.Id}}' "auth207-startup-local:$GITHUB_RUN_ID")" = "$image"
+          printf 'Runner-local image %s\n' "$image"
+      - name: Verify non-root production-mode liveness with networking disabled
+        shell: bash
+        run: |
+          set -euo pipefail
+          container="auth207-startup-${GITHUB_RUN_ID}"
+          image="$(cat "$RUNNER_TEMP/auth207-image.iid")"
+          # Export only per-run mock inputs to this isolated container. Nothing is logged or uploaded.
+          export Jwt__PrivateKeyPem="$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null)"
+          export ConnectionStrings__CustomerIdentity='Host=127.0.0.1;Port=1;Database=unused;Username=notreal'
+          export ConnectionStrings__EmployeeIdentity="$ConnectionStrings__CustomerIdentity"
+          export ConnectionStrings__RefreshSessions="$ConnectionStrings__CustomerIdentity"
+          docker run --detach --name "$container" --network none \
+            --cap-drop ALL --security-opt no-new-privileges \
+            -e ASPNETCORE_ENVIRONMENT=Production -e DOTNET_ENVIRONMENT=Production \
+            -e OTEL_SDK_DISABLED=true -e EmployeeRecovery__Enabled=false \
+            -e CORS__AllowedOrigins=http://localhost:3000 \
+            -e Jwt__Issuer=https://auth.invalid -e Jwt__Audience=auth207-smoke \
+            -e Jwt__KeyId=auth207-smoke -e Jwt__PrivateKeyPem \
+            -e ConnectionStrings__CustomerIdentity -e ConnectionStrings__EmployeeIdentity \
+            -e ConnectionStrings__RefreshSessions "$image" >/dev/null
+          unset Jwt__PrivateKeyPem ConnectionStrings__CustomerIdentity ConnectionStrings__EmployeeIdentity ConnectionStrings__RefreshSessions
+          test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$container")" = none
+          test "$(docker inspect --format '{{len .HostConfig.PortBindings}} {{len .Mounts}}' "$container")" = '0 0'
+          live=0
+          for try in $(seq 1 45); do
+            if test "$(docker inspect --format '{{.State.Running}}' "$container")" != true; then
+              printf 'Host terminated before readiness of liveness listener. '
+              docker inspect --format 'Exit={{.State.ExitCode}}' "$container"
+              docker logs "$container" 2>&1 | grep -Eo 'StartupFailure|HostInitialization|OptionsValidationException|InvalidOperationException|SocketException' | sort -u || true
+              exit 1
+            fi
+            if body="$(docker exec "$container" busybox wget -q -O - http://127.0.0.1:8080/auth/liveness 2>/dev/null)" && test "$body" = Healthy; then
+              live=1; break
+            fi
+            sleep 2
+          done
+          test "$live" = 1
+          uid="$(docker exec "$container" id -u)"
+          [[ "$uid" =~ ^[1-9][0-9]*$ ]]
+          printf 'PASS: actual /auth/liveness returned Healthy; UID=%s; network none; no ports or mounts; no database queried.\n' "$uid"
+      - name: Remove only this run's test container and image
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          container="auth207-startup-${GITHUB_RUN_ID}"
+          tag="auth207-startup-local:$GITHUB_RUN_ID"
+          if docker container inspect "$container" >/dev/null 2>&1; then docker rm -f "$container" >/dev/null; fi
+          if docker image inspect "$tag" >/dev/null 2>&1; then docker image rm "$tag" >/dev/null; fi
+          ! docker container inspect "$container" >/dev/null 2>&1
+          ! docker image inspect "$tag" >/dev/null 2>&1
+          printf 'Runner-local test container and image tag are absent.\n'
