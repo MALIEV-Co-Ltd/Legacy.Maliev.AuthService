@@ -1,0 +1,142 @@
+name: Diagnose Auth 207 isolated startup
+on:
+  push:
+    branches: [codex/no-publish-auth207-diagnostic-20261208]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auth207-exact-no-publish-diagnostic-20261208
+  cancel-in-progress: false
+
+jobs:
+  isolated-startup:
+    if: github.repository == 'MALIEV-Co-Ltd/Legacy.Maliev.AuthService' && github.event_name == 'push' && github.ref == 'refs/heads/codex/no-publish-auth207-diagnostic-20261208' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Admit exact tested Auth parent and only the workflow addition
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_commit=43672e7b014e0d5ba305f4f320d3357ca7001206
+          source_tree=e30dc07ada5df0ead2d8f3d6cf3bb1bea1a917cd
+          workflow=.github/workflows/auth207-isolated-diagnostic-20261208.yml
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-list --parents -1 HEAD)" = "$GITHUB_SHA $source_commit"
+          test "$(git rev-parse "$source_commit^{tree}")" = "$source_tree"
+          test "$(git diff --name-status "$source_commit" HEAD)" = "$(printf 'A\t%s' "$workflow")"
+          test -z "$(git status --porcelain)"
+          test "$(git rev-parse 45594029a57da6d9af03e8ae2eac0a4a9fe4ceb3^{tree})" = d4edef554842ad8701e2f6cf1f13ea39670d54bf
+          printf 'Accepted exact source %s tree %s\n' "$source_commit" "$source_tree"
+      - name: Build exact candidate and prior base without publishing either
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pair in candidate:43672e7b014e0d5ba305f4f320d3357ca7001206 baseline:45594029a57da6d9af03e8ae2eac0a4a9fe4ceb3; do
+            role="${pair%%:*}"; sha="${pair#*:}"
+            ctx="$(mktemp -d "$RUNNER_TEMP/auth207-context-$role.XXXXXXXX")"
+            git archive "$sha" | tar -xf - -C "$ctx"
+            docker build --pull --iidfile "$RUNNER_TEMP/auth207-$role.iid" \
+              --tag "auth207-$role-local:$GITHUB_RUN_ID" \
+              --file "$ctx/Legacy.Maliev.AuthService.Api/Dockerfile" "$ctx"
+            image="$(cat "$RUNNER_TEMP/auth207-$role.iid")"
+            test "$(docker image inspect --format '{{.Id}}' "auth207-$role-local:$GITHUB_RUN_ID")" = "$image"
+            printf 'Built %s %s %s\n' "$role" "$sha" "$image"
+          done
+      - name: Compare identical synthetic settings and one CORS variation in isolated containers
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A single fresh mock RSA key and loopback-only connection strings shared across all variants.
+          Jwt__PrivateKeyPem="$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null)"
+          export Jwt__PrivateKeyPem
+          export ConnectionStrings__CustomerIdentity='Host=127.0.0.1;Port=1;Database=unused;Username=notreal'
+          export ConnectionStrings__EmployeeIdentity="$ConnectionStrings__CustomerIdentity"
+          export ConnectionStrings__RefreshSessions="$ConnectionStrings__CustomerIdentity"
+          cat > "$RUNNER_TEMP/auth207-public-safe-diagnostic.py" <<'PY'
+          import json, re, sys
+          for raw in sys.stdin:
+              try:
+                  row = json.loads(raw)
+              except ValueError:
+                  continue
+              if not isinstance(row, dict) or row.get("eventId") not in (5102, "5102") or row.get("EventName") != "StartupFailure":
+                  continue
+              bits = []
+              for key in ("exceptionType", "innerExceptionType"):
+                  val = row.get(key)
+                  if isinstance(val, str) and re.fullmatch(r"[A-Za-z0-9_.+]{1,180}", val):
+                      bits.append(f"{key}={val}")
+              print("StartupFailure safe types:", ", ".join(bits) if bits else "none")
+              break
+          else:
+              print("StartupFailure JSON not found")
+          PY
+
+          observe() {
+            local role="$1" fixture="$2" image container state body uid try
+            image="$(cat "$RUNNER_TEMP/auth207-$role.iid")"
+            container="auth207-$role-$fixture-${GITHUB_RUN_ID}"
+            local -a cors=(-e CORS__AllowedOrigins=http://localhost:3000)
+            if [[ "$fixture" = indexed ]]; then
+              cors=(-e CORS__AllowedOrigins__0=http://localhost:3000)
+            fi
+            docker run --detach --name "$container" --network none \
+              --cap-drop ALL --security-opt no-new-privileges \
+              -e ASPNETCORE_ENVIRONMENT=Production -e DOTNET_ENVIRONMENT=Production \
+              -e OTEL_SDK_DISABLED=true -e EmployeeRecovery__Enabled=false "${cors[@]}" \
+              -e Jwt__Issuer=https://auth.invalid -e Jwt__Audience=auth207-smoke \
+              -e Jwt__KeyId=auth207-smoke -e Jwt__PrivateKeyPem \
+              -e ConnectionStrings__CustomerIdentity -e ConnectionStrings__EmployeeIdentity \
+              -e ConnectionStrings__RefreshSessions "$image" >/dev/null
+            test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$container")" = none
+            test "$(docker inspect --format '{{len .HostConfig.PortBindings}} {{len .Mounts}}' "$container")" = '0 0'
+            state=listener-not-observed
+            for try in $(seq 1 30); do
+              if test "$(docker inspect --format '{{.State.Running}}' "$container")" != true; then
+                state="exit-$(docker inspect --format '{{.State.ExitCode}}' "$container")"
+                break
+              fi
+              if body="$(docker exec "$container" busybox wget -q -O - http://127.0.0.1:8080/auth/liveness 2>/dev/null)" && test "$body" = Healthy; then
+                uid="$(docker exec "$container" id -u)"
+                [[ "$uid" =~ ^[1-9][0-9]*$ ]]
+                state="Healthy-non-root-$uid"
+                break
+              fi
+              sleep 2
+            done
+            printf 'OBSERVATION role=%s fixture=%s status=%s\n' "$role" "$fixture" "$state"
+            if [[ "$state" != Healthy-* ]]; then
+              docker logs "$container" 2>&1 | python3 "$RUNNER_TEMP/auth207-public-safe-diagnostic.py"
+            fi
+            printf '%s\n' "$state" > "$RUNNER_TEMP/auth207-$role-$fixture.result"
+            docker rm -f "$container" >/dev/null
+          }
+          for fixture in scalar indexed; do
+            for role in baseline candidate; do observe "$role" "$fixture"; done
+          done
+          unset Jwt__PrivateKeyPem ConnectionStrings__CustomerIdentity ConnectionStrings__EmployeeIdentity ConnectionStrings__RefreshSessions
+          grep -Eq '^Healthy-non-root-[0-9]+$' "$RUNNER_TEMP/auth207-candidate-indexed.result"
+      - name: Remove only test containers and image tags from this run
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          for role in candidate baseline; do
+            for fixture in scalar indexed; do
+              container="auth207-$role-$fixture-${GITHUB_RUN_ID}"
+              if docker container inspect "$container" >/dev/null 2>&1; then docker rm -f "$container" >/dev/null; fi
+              ! docker container inspect "$container" >/dev/null 2>&1
+            done
+            tag="auth207-$role-local:$GITHUB_RUN_ID"
+            if docker image inspect "$tag" >/dev/null 2>&1; then docker image rm "$tag" >/dev/null; fi
+            ! docker image inspect "$tag" >/dev/null 2>&1
+          done
+          printf 'Runner-local test containers and image tags are absent.\n'
