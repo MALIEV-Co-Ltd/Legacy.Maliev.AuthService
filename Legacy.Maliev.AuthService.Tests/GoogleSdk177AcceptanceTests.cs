@@ -224,8 +224,13 @@ public sealed class GoogleSdk177AcceptanceTests(GoogleSdk177JwksFixture fixture)
         var finalIndex = alphabet.IndexOf(canonical[^1]);
         Assert.Equal(0, finalIndex & 15);
         var noncanonical = canonical[..^1] + alphabet[finalIndex | 1];
-        Assert.Equal(Convert.FromBase64String(canonical + "=="),
-            Convert.FromBase64String(noncanonical + "=="));
+        // With two Base64URL characters in the final quantum, only the high
+        // two bits of the last sextet belong to the payload byte.
+        // The .NET 11 decoder rejects nonzero padding bits before the guard assertion.
+        var changedIndex = alphabet.IndexOf(noncanonical[^1]);
+        Assert.Equal(canonical[..^1], noncanonical[..^1]);
+        Assert.Equal(finalIndex >> 4, changedIndex >> 4);
+        Assert.NotEqual(0, changedIndex & 15);
 
         var exception = Assert.Throws<InvalidJwtException>(() =>
             GoogleIdentityTokenAudienceGuard.EnsureMatches(segments[0] + "." + noncanonical + "." + segments[2], "owned-client"));
