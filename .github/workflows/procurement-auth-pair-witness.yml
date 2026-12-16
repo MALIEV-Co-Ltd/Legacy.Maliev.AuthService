@@ -45,6 +45,11 @@ jobs:
           test "$(git rev-parse HEAD)" = "17c5ffa985d93d09c3ff87a0471032c3224d7d00"
           test "$(git -C .dependencies/Legacy.Maliev.ServiceDefaults rev-parse HEAD)" = "2ae77236d9c61dbe25b77693e5fd46e9c1867b65"
           test "$(git -C .dependencies/Legacy.Maliev.CompatibilityContracts rev-parse HEAD)" = "78e48ffc4ee000df0510cba5e7c7a3c4c4d539d7"
+          echo 'Auth, Defaults and Contracts refs match the expected commits.'
+          test ! -e global.json
+          trap 'rm -f -- global.json' EXIT
+          printf '%s\n' '{"sdk":{"version":"10.0.405","rollForward":"disable","allowPrerelease":false}}' > global.json
+          dotnet --version
           test "$(dotnet --version)" = 10.0.405
           export GITHUB_ACTIONS=false
           dotnet restore Legacy.Maliev.AuthService.slnx -p:UseLocalMalievDependencies=true -warnaserror
