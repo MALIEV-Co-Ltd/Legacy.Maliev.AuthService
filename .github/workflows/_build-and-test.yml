@@ -74,12 +74,21 @@ jobs:
           ref: 4fe6642e5674013de9a3672505aec898fdcae0ed
           path: .dependencies/Maliev.IAMService
           persist-credentials: false
+      - name: Check out reviewed Auth package-only backport for genuine IAM HTTP
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: MALIEV-Co-Ltd/Legacy.Maliev.AuthService
+          ref: 250aa3c82d5f1f8b233f1d314717e2049efc2f47
+          path: .dependencies/GenuineIamAuth
+          fetch-depth: 2
+          persist-credentials: false
       - name: Check out accepted Defaults solely for the isolated genuine IAM HTTP graph
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: MALIEV-Co-Ltd/Legacy.Maliev.ServiceDefaults
-          ref: 7b3099bf67d0f17e56cfdb3dcf36541304abaac2
+          ref: 2a5f7ee5d646a1ed79cf1079f07ff07cfecf708d
           path: .dependencies/GenuineIamDefaults
+          fetch-depth: 2
           persist-credentials: false
       - name: Check out exact original Aspire dependency for genuine IAM HTTP
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -97,7 +106,7 @@ jobs:
           persist-credentials: false
       - name: Materialize immutable genuine IAM HTTP build copy
         shell: pwsh
-        run: ./eng/Prepare-GenuineIamHttpSource.ps1 -CommittedSourceRoot .dependencies
+        run: ./eng/Prepare-GenuineIamHttpSource.ps1 -CommittedSourceRoot .dependencies -AuditedDependencyBackports
       - name: Verify bounded PostgreSQL observation controls and capture baseline
         timeout-minutes: 1
         shell: bash
