@@ -2,11 +2,11 @@ FROM mcr.microsoft.com/dotnet/sdk:11.0.101-alpine3.24@sha256:92a0af16d2c12d44bcb
 WORKDIR /src
 RUN apk add --no-cache git \
     && git clone --filter=blob:none --no-checkout https://github.com/MALIEV-Co-Ltd/Legacy.Maliev.ServiceDefaults.git /dependencies/Legacy.Maliev.ServiceDefaults \
-    && git -C /dependencies/Legacy.Maliev.ServiceDefaults checkout 66705d26459ec39336388dba148832a5af19e896 \
+    && git -C /dependencies/Legacy.Maliev.ServiceDefaults checkout e1c445f79b6be848a70d8da5fa534cfda1386b86 \
     && git clone --filter=blob:none --no-checkout https://github.com/MALIEV-Co-Ltd/Legacy.Maliev.CompatibilityContracts.git /dependencies/Legacy.Maliev.CompatibilityContracts \
     && git -C /dependencies/Legacy.Maliev.CompatibilityContracts checkout 78e48ffc4ee000df0510cba5e7c7a3c4c4d539d7
 COPY . .
-RUN test "$(dotnet --version)" = 11.0.100 \
+RUN test "$(dotnet --version)" = 11.0.101 \
     && dotnet publish Legacy.Maliev.AuthService.Api/Legacy.Maliev.AuthService.Api.csproj \
     --configuration Release \
     --output /app/publish \

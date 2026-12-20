@@ -50,7 +50,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: MALIEV-Co-Ltd/Legacy.Maliev.ServiceDefaults
-          ref: 66705d26459ec39336388dba148832a5af19e896
+          ref: e1c445f79b6be848a70d8da5fa534cfda1386b86
           path: .dependencies/Legacy.Maliev.ServiceDefaults
           persist-credentials: false
       - name: Check out Legacy.Maliev.CompatibilityContracts
@@ -124,7 +124,7 @@ jobs:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/auth-native-sdk
         with:
           solution: Legacy.Maliev.AuthService.slnx
-          dotnet-version: 11.0.100
+          dotnet-version: 11.0.101
           use-local-maliev-dependencies: 'true'
       - name: Capture bounded PostgreSQL lifecycle readback
         if: always()
@@ -144,7 +144,7 @@ jobs:
           INTAKE_CONTROLS: ${{ env.CUSTOMER_REFRESH_INTAKE_CONTROLS }}
         run: |
           set -euo pipefail
-          assembly="$GITHUB_WORKSPACE/Legacy.Maliev.AuthService.Tests/bin/Release/net10.0/Legacy.Maliev.AuthService.Tests.dll"
+          assembly="$GITHUB_WORKSPACE/Legacy.Maliev.AuthService.Tests/bin/Release/net11.0/Legacy.Maliev.AuthService.Tests.dll"
           before=$(sha256sum "$assembly")
           dotnet test Legacy.Maliev.AuthService.Tests/Legacy.Maliev.AuthService.Tests.csproj --configuration Release --no-build --no-restore -p:UseLocalMalievDependencies=true --list-tests > "$RUNNER_TEMP/customer-refresh-discovery.txt"
           test "$before" = "$(sha256sum "$assembly")"
