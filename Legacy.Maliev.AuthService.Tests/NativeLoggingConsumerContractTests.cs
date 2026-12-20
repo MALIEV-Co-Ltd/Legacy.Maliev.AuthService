@@ -14,7 +14,7 @@ namespace Legacy.Maliev.AuthService.Tests;
 /// </summary>
 public sealed class NativeLoggingConsumerContractTests
 {
-    private const string SharedLoggingCommit = "66705d26459ec39336388dba148832a5af19e896";
+    private const string SharedLoggingCommit = "e1c445f79b6be848a70d8da5fa534cfda1386b86";
 
     /// <summary>
     /// Checks Auth host, delivery, container, and build inputs consume the pinned shared defaults without native logging.

@@ -183,11 +183,11 @@ public sealed class DeliveryContractTests
         var dockerfile = File.ReadAllText(
             Path.Combine(FindRepositoryRoot(), "Legacy.Maliev.AuthService.Api", "Dockerfile"));
 
-        Assert.Contains("dotnet/sdk:11.0.100-alpine3.24", dockerfile, StringComparison.Ordinal);
-        Assert.Contains("test \"$(dotnet --version)\" = 11.0.100", dockerfile, StringComparison.Ordinal);
-        Assert.Contains("dotnet/aspnet:11.0.0-alpine3.24", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("dotnet/sdk:11.0.101-alpine3.24", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("test \"$(dotnet --version)\" = 11.0.101", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("dotnet/aspnet:11.0.1-alpine3.24", dockerfile, StringComparison.Ordinal);
         Assert.Contains("USER $APP_UID", dockerfile, StringComparison.Ordinal);
-        Assert.Contains("checkout 66705d26459ec39336388dba148832a5af19e896", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("checkout e1c445f79b6be848a70d8da5fa534cfda1386b86", dockerfile, StringComparison.Ordinal);
         Assert.Contains("checkout 78e48ffc4ee000df0510cba5e7c7a3c4c4d539d7", dockerfile, StringComparison.Ordinal);
 
     }
@@ -210,7 +210,7 @@ public sealed class DeliveryContractTests
 
         Assert.Contains("Legacy.Maliev.ServiceDefaults", apiProject, StringComparison.Ordinal);
         Assert.Contains("MALIEV-Co-Ltd/Legacy.Maliev.ServiceDefaults", workflow, StringComparison.Ordinal);
-        Assert.Contains("ref: 66705d26459ec39336388dba148832a5af19e896", workflow, StringComparison.Ordinal);
+        Assert.Contains("ref: e1c445f79b6be848a70d8da5fa534cfda1386b86", workflow, StringComparison.Ordinal);
         Assert.Contains("MALIEV-Co-Ltd/Legacy.Maliev.CompatibilityContracts", workflow, StringComparison.Ordinal);
         Assert.Contains("MALIEV-Co-Ltd/Legacy.Maliev.ServiceDefaults.git", dockerfile, StringComparison.Ordinal);
         Assert.Contains("MALIEV-Co-Ltd/Legacy.Maliev.CompatibilityContracts.git", dockerfile, StringComparison.Ordinal);
