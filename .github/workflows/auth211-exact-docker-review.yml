@@ -50,11 +50,17 @@ jobs:
             --include-transitive --no-restore --format json > "$out/inventory.json"
           docker run --rm --entrypoint dotnet "$sdk_image" list Legacy.Maliev.AuthService.Api/Legacy.Maliev.AuthService.Api.csproj package \
             --include-transitive --vulnerable --no-restore --format json > "$out/audit.json"
+          mkdir -p "$GITHUB_WORKSPACE/proof"
+          cp "$out/inventory.json" "$out/audit.json" "$GITHUB_WORKSPACE/proof/"
           python3 - "$out/inventory.json" "$out/audit.json" <<'PY'
           import json,sys
           inv,audit=[json.load(open(x)) for x in sys.argv[1:]]
+          assert inv['projects'] and all(p.get('frameworks') for p in inv['projects'])
+          assert audit['projects'] and {p['path'] for p in audit['projects']} == {p['path'] for p in inv['projects']}
+          assert audit.get('sources') and not audit.get('problems')
+          assert not any(p.get('problems') for p in audit['projects'])
           def packages(doc):
-            return [p for project in doc['projects'] for tf in project['frameworks']
+            return [p for project in doc['projects'] for tf in project.get('frameworks',[])
                     for group in ('topLevelPackages','transitivePackages') for p in tf.get(group,[])]
           rows=packages(inv); exposed=packages(audit)
           assert len(rows)>10 and not exposed, 'Missing complete inventory or vulnerabilities present'
@@ -118,6 +124,6 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: auth211-exact-container-audit
-          path: proof/proof.json
+          path: proof/
           retention-days: 7
           if-no-files-found: warn
