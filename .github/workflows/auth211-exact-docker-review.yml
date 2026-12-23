@@ -1,0 +1,123 @@
+name: Auth exact servicing Docker evidence
+
+on:
+  push:
+    branches: [review/auth211-exact-docker-442071e]
+    paths: ['.github/workflows/auth211-exact-docker-review.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  docker-proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      SOURCE_HEAD: 442071e34cc5c61f2006651dff7d59df04a74048
+      DEFAULTS_REF: e1c445f79b6be848a70d8da5fa534cfda1386b86
+      CONTRACTS_REF: 78e48ffc4ee000df0510cba5e7c7a3c4c4d539d7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 442071e34cc5c61f2006651dff7d59df04a74048
+          path: exact-source
+          persist-credentials: false
+      - name: Verify exact candidate; build actual immutable Dockerfile, audit build graph
+        shell: bash
+        working-directory: exact-source
+        run: |
+          set -Eeu -o pipefail
+          trap 'printf "Failure line %s\n" "$LINENO"' ERR
+          umask 077
+          test "$(git rev-parse HEAD)" = "$SOURCE_HEAD"
+          git diff --exit-code HEAD --
+          test "$(git hash-object Legacy.Maliev.AuthService.Api/Dockerfile)" = 0deae9f36c987a4dadba31df041ec0ed8acb9a01
+          grep -Fqx 'FROM mcr.microsoft.com/dotnet/sdk:11.0.101-alpine3.24@sha256:92a0af16d2c12d44bcbac29e985153764654e7242a42f3627cb5e03aa0a71a73 AS build' Legacy.Maliev.AuthService.Api/Dockerfile
+          grep -Fqx 'FROM mcr.microsoft.com/dotnet/aspnet:11.0.1-alpine3.24@sha256:2ed709f1f77e0d3fd033bbf28d8b183ad636e0fe7aae11eb6a58c78b5d5ea11c AS runtime' Legacy.Maliev.AuthService.Api/Dockerfile
+          sdk_tag="auth211-sdk:$SOURCE_HEAD"
+          runtime_tag="auth211-runtime:$SOURCE_HEAD"
+          out="$(mktemp -d)"
+          trap 'rm -rf "$out"; docker image rm "$sdk_tag" "$runtime_tag" >/dev/null 2>&1 || true' EXIT
+          docker build --pull --target build --file Legacy.Maliev.AuthService.Api/Dockerfile --tag "$sdk_tag" .
+          sdk_image="$(docker image inspect --format '{{.Id}}' "$sdk_tag")"
+          [[ "$sdk_image" =~ ^sha256:[a-f0-9]{64}$ ]]
+          test "$(docker run --rm --network none --entrypoint dotnet "$sdk_image" --version)" = 11.0.101
+          test "$(docker run --rm --network none --entrypoint git "$sdk_image" -C /dependencies/Legacy.Maliev.ServiceDefaults rev-parse HEAD)" = "$DEFAULTS_REF"
+          test "$(docker run --rm --network none --entrypoint git "$sdk_image" -C /dependencies/Legacy.Maliev.CompatibilityContracts rev-parse HEAD)" = "$CONTRACTS_REF"
+          docker run --rm --entrypoint dotnet "$sdk_image" restore Legacy.Maliev.AuthService.Api/Legacy.Maliev.AuthService.Api.csproj \
+            -p:UseLocalMalievDependencies=true -p:MalievWorkspaceRoot=/dependencies -p:NuGetAudit=true -p:NuGetAuditMode=all -warnaserror
+          docker run --rm --network none --entrypoint dotnet "$sdk_image" list Legacy.Maliev.AuthService.Api/Legacy.Maliev.AuthService.Api.csproj package \
+            --include-transitive --no-restore --format json > "$out/inventory.json"
+          docker run --rm --entrypoint dotnet "$sdk_image" list Legacy.Maliev.AuthService.Api/Legacy.Maliev.AuthService.Api.csproj package \
+            --include-transitive --vulnerable --no-restore --format json > "$out/audit.json"
+          python3 - "$out/inventory.json" "$out/audit.json" <<'PY'
+          import json,sys
+          inv,audit=[json.load(open(x)) for x in sys.argv[1:]]
+          def packages(doc):
+            return [p for project in doc['projects'] for tf in project['frameworks']
+                    for group in ('topLevelPackages','transitivePackages') for p in tf.get(group,[])]
+          rows=packages(inv); exposed=packages(audit)
+          assert len(rows)>10 and not exposed, 'Missing complete inventory or vulnerabilities present'
+          pins={p['id']:p['resolvedVersion'] for p in rows}
+          assert pins['Microsoft.Bcl.Cryptography']=='10.0.16'
+          assert pins['Microsoft.AspNetCore.Authentication.JwtBearer']=='10.0.15'
+          assert pins['Google.Apis.Auth']=='1.78.0'
+          assert pins['Microsoft.IdentityModel.Tokens']=='8.25.0'
+          assert pins['System.IdentityModel.Tokens.Jwt']=='8.25.0'
+          print(f'Complete actual API audit: {len(rows)} package rows, {len(exposed)} vulnerabilities.')
+          PY
+          docker build --pull --file Legacy.Maliev.AuthService.Api/Dockerfile --tag "$runtime_tag" .
+          image="$(docker image inspect --format '{{.Id}}' "$runtime_tag")"
+          [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]]
+          test "$(docker image inspect --format '{{json .Config.Entrypoint}}' "$image")" = '["dotnet","Legacy.Maliev.AuthService.Api.dll"]'
+          [[ "$(docker image inspect --format '{{.Config.User}}' "$image")" =~ ^[1-9][0-9]*$ ]]
+          runtimes="$(docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges --entrypoint dotnet "$image" --list-runtimes)"
+          grep -Eq '^Microsoft\.AspNetCore\.App 11\.0\.1 ' <<< "$runtimes"
+          grep -Eq '^Microsoft\.NETCore\.App 11\.0\.1 ' <<< "$runtimes"
+          uid="$(docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges --entrypoint id "$image" -u)"
+          [[ "$uid" =~ ^[1-9][0-9]*$ ]]
+          # Actual unconfigured production entrypoint exercises the already protected
+          # private startup boundary. It cannot contact any network or persistent store.
+          set +e
+          timeout 30 docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            --env ASPNETCORE_ENVIRONMENT=Production --env DOTNET_ENVIRONMENT=Production \
+            --env OTEL_SDK_DISABLED=true "$image" >"$out/startup.log" 2>&1
+          code=$?
+          set -e
+          [[ "$code" != 0 && "$code" != 124 && "$code" != 125 && "$code" != 126 && "$code" != 127 ]]
+          mkdir -p "$GITHUB_WORKSPACE/proof"
+          export SDK_IMAGE="$sdk_image" RUNTIME_IMAGE="$image" PROOF_UID="$uid" PROOF_RUNTIMES="$runtimes" STARTUP_CODE="$code"
+          python3 - "$out/startup.log" "$out/inventory.json" <<'PY'
+          import json,os,sys
+          from pathlib import Path
+          env=os.environ
+          raw=Path(sys.argv[1]).read_text()
+          events=[]
+          for line in raw.splitlines():
+            if line.lstrip().startswith('{'):
+              doc=json.loads(line)
+              if doc.get('EventName')=='StartupFailure': events.append(doc)
+          assert len(events)==1
+          evt=events[0]
+          assert evt['Operation']=='HostInitialization' and evt['severity']=='CRITICAL' and evt['eventId']==5102
+          for forbidden in ('Unhandled exception',' at ','ConnectionStrings__','ConnectionStrings:','PrivateKeyPem'):
+            assert forbidden.lower() not in raw.lower()
+          inv=json.load(open(sys.argv[2]))
+          rows=[p for pr in inv['projects'] for tf in pr['frameworks'] for k in ('topLevelPackages','transitivePackages') for p in tf.get(k,[])]
+          proof=dict(sourceHead=env['SOURCE_HEAD'], defaults=env['DEFAULTS_REF'], contracts=env['CONTRACTS_REF'],
+            sdk='11.0.101', sdkImage=env['SDK_IMAGE'], runtimeImage=env['RUNTIME_IMAGE'], uid=int(env['PROOF_UID']),
+            runtimes=env['PROOF_RUNTIMES'].splitlines(), auditedPackageRows=len(rows), vulnerabilities=0,
+            actualEntrypoint=True, missingConfigurationExit=int(env['STARTUP_CODE']), startupFailureEventId=5102,
+            privateStartupFailure=True, networkNone=True, noImagePublish=True, positiveHealthTested=False)
+          path=Path(env['GITHUB_WORKSPACE'])/'proof'/'proof.json'
+          path.write_text(json.dumps(proof,sort_keys=True,indent=2)+'\n')
+          print(path.read_text())
+          PY
+      - name: Preserve no-publish evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: auth211-exact-container-audit
+          path: proof/proof.json
+          retention-days: 7
+          if-no-files-found: warn
