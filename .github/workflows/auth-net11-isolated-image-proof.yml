@@ -1,0 +1,93 @@
+name: Auth .NET 11 isolated image check
+on:
+  pull_request:
+    types: [opened]
+    branches: [codex/auth-net11-build-input-20261227]
+
+permissions:
+  contents: read
+
+jobs:
+  isolated:
+    if: >-
+      github.repository == 'MALIEV-Co-Ltd/Legacy.Maliev.AuthService' &&
+      github.event.action == 'opened' && github.event.pull_request.draft == true &&
+      github.event.pull_request.head.repo.id == 1301493383 &&
+      github.event.pull_request.base.repo.id == 1301493383 &&
+      github.event.pull_request.head.ref == 'codex/auth-net11-image-proof-20261227' &&
+      github.event.pull_request.base.sha == '442071e34cc5c61f2006651dff7d59df04a74048'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Check out diagnostic
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: diagnostic
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check literal head and diagnostic inputs
+        id: scope
+        working-directory: diagnostic
+        env:
+          SOURCE_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$(git rev-parse HEAD)" = "$SOURCE_HEAD"
+          test "$(git show -s --format=%P HEAD)" = 442071e34cc5c61f2006651dff7d59df04a74048
+          test "$(git rev-parse 'HEAD^^{tree}')" = 5d73bc3cb2c2d04476845476c850f9467d5bfff0
+          test -z "$(git status --porcelain --ignored=matching)"
+          test "$(git diff --name-only --no-renames HEAD^ HEAD | wc -l)" -eq 6
+          test "$(git diff --name-only --diff-filter=A HEAD^ HEAD -- eng/net11-image-proof | wc -l)" -eq 5
+          test "$(git diff --name-only --diff-filter=A HEAD^ HEAD -- .github/workflows/auth-net11-isolated-image-proof.yml)" = .github/workflows/auth-net11-isolated-image-proof.yml
+          sha256sum --check --strict <<'HASHES'
+          9f5d9a4a54428ef87134ee893ea94e2640f042d3959b2d124e2a7341fca373e1  eng/net11-image-proof/README.md
+          c4c23a8348a1d864fd02e3a15122fca492671c2cdbc61ffaf7ed85a0da73d22c  eng/net11-image-proof/image.py
+          dc2bf9de97ec0476953c8a7256986d7382b345ecdebe0c08664cf5e107bcf992  eng/net11-image-proof/probe.py
+          7b9a81414c038b1c88dce273765cd59057446980ca29ed5179c3d60e808557ac  eng/net11-image-proof/test_image.py
+          102773469750a981af8bcd4ab4373a69aee3a98227e264580d4ca456a72c070e  eng/net11-image-proof/test_probe.py
+          HASHES
+          git rev-parse HEAD 'HEAD^{tree}' HEAD^ > "$RUNNER_TEMP/diagnostic.txt"
+          sha256sum .github/workflows/auth-net11-isolated-image-proof.yml >> "$RUNNER_TEMP/diagnostic.txt"
+      - name: Run offline proof controls
+        working-directory: diagnostic/eng/net11-image-proof
+        run: |
+          set -euo pipefail
+          python3 -B -W error -m unittest discover
+          python3 -B -O -W error -m unittest discover
+      - name: Check out the source of PR 211
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 442071e34cc5c61f2006651dff7d59df04a74048
+          path: subject
+          persist-credentials: false
+      - name: Verify the public Defaults revision separately
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: MALIEV-Co-Ltd/Legacy.Maliev.ServiceDefaults
+          ref: e1c445f79b6be848a70d8da5fa534cfda1386b86
+          path: defaults
+          persist-credentials: false
+      - name: Verify the public Contracts revision separately
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: MALIEV-Co-Ltd/Legacy.Maliev.CompatibilityContracts
+          ref: 78e48ffc4ee000df0510cba5e7c7a3c4c4d539d7
+          path: contracts
+          persist-credentials: false
+      - name: Build the unpublished image and test isolated liveness
+        run: |
+          set -euo pipefail
+          python3 -I -B diagnostic/eng/net11-image-proof/image.py "$RUNNER_TEMP/auth-image-result"
+      - name: Preserve only the allowlisted receipts
+        if: always() && steps.scope.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: auth-net11-isolated-image
+          path: |
+            ${{ runner.temp }}/diagnostic.txt
+            ${{ runner.temp }}/auth-image-result/build.json
+            ${{ runner.temp }}/auth-image-result/probe.json
+          if-no-files-found: error
+          retention-days: 7
